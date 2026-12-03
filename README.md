@@ -39,6 +39,17 @@ $subnets = @('subnet-REEMPLAZAR1', 'subnet-REEMPLAZAR2')
 ./aws/demo.ps1 -Region $region -Phase Create
 ```
 
+Si tu cuenta no tiene una VPC para la práctica, crea una red dedicada y obtén sus parámetros. Los comandos siguientes requieren que AWS CLI ya tenga una sesión activa.
+
+~~~powershell
+aws cloudformation deploy --region $region --stack-name microservicios-lab-network --template-file aws/network.json
+$red = aws cloudformation describe-stacks --region $region --stack-name microservicios-lab-network --query 'Stacks[0].Outputs' --output json | ConvertFrom-Json
+$vpc = ($red | Where-Object OutputKey -eq VpcId).OutputValue
+$subnets = ($red | Where-Object OutputKey -eq Subnets).OutputValue -split ','
+$ip = (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+./aws/deploy.ps1 -Region $region -VpcId $vpc -Subnets $subnets -ClientCidr "$ip/32"
+~~~
+
 El script crea cuatro repositorios privados de ECR, autentica Docker, publica y verifica cada imagen. CloudFormation crea el clúster, cuatro definiciones de tarea, cuatro servicios Fargate y una instancia RDS PostgreSQL privada. Una tarea temporal prepara cuatro bases y sus usuarios, revoca los permisos de conexión públicos en esas bases y activa los servicios. Secrets Manager suministra las contraseñas individuales. Los roles de ejecución tienen acceso a sus respectivos secretos. El grupo de seguridad de RDS admite PostgreSQL desde las tareas ECS.
 
 Las imágenes reciben `DB_ENGINE=postgres`, `DB_HOST`, `DB_NAME`, `DB_USER` y `DB_PASSWORD` en AWS. Cuando `DB_ENGINE` está ausente, usan SQLite y `DB_PATH` permite escoger la ruta del archivo. Las conexiones PostgreSQL solicitan TLS. El proceso de demostración parte de registros nuevos en AWS.
@@ -76,6 +87,9 @@ aws cloudformation delete-stack --region $region --stack-name microservicios-lab
 aws cloudformation wait stack-delete-complete --region $region --stack-name microservicios-lab-app
 aws cloudformation delete-stack --region $region --stack-name microservicios-lab-ecr
 aws cloudformation wait stack-delete-complete --region $region --stack-name microservicios-lab-ecr
+# Solo si creaste la red dedicada para esta práctica.
+aws cloudformation delete-stack --region $region --stack-name microservicios-lab-network
+aws cloudformation wait stack-delete-complete --region $region --stack-name microservicios-lab-network
 ```
 
 ## Referencias
