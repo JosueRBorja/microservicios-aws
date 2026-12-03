@@ -70,13 +70,38 @@ aws cloudformation describe-stacks --region $region --stack-name microservicios-
 
 Compara los ARN de tarea antes y después de la sustitución. Usa los nombres de los grupos de logs que devuelve CloudFormation con `aws logs tail NOMBRE --since 15m --region $region`. Antes de la fase Verify, ejecuta ./aws/rds-evidence.ps1 -Region $region. La tarea temporal consulta las cuatro bases desde la VPC y muestra las filas de ejemplo y la matriz de permisos CONNECT. Solo deben salir positivos los cuatro pares de usuario y base correspondientes.
 
-## Guion para el video
+## Guion para grabar la demostración
 
-1. Graba `docker compose ps`, los volúmenes y la prueba local antes y después de recrear los contenedores.
-2. En ECR, muestra las cuatro imágenes etiquetadas. En ECS, muestra los servicios y las tareas Fargate con sus puertos.
-3. En RDS, muestra la instancia privada y consulta un registro ficticio en cada base. Muestra los resultados de la comprobación de aislamiento.
-4. Ejecuta ambas fases de la prueba en AWS y muestra los ARN de las tareas antes y después de reemplazarlas. Abre los logs de CloudWatch.
-5. Muestra el repositorio público con el código y las plantillas. Mantén fuera de la grabación las credenciales y la pantalla de valores de Secrets Manager.
+1. **Docker Compose y SQLite.** Muestra los cuatro Dockerfiles, las cuatro entradas de `volumes` y la configuración de puertos. En PowerShell ejecuta `docker compose ps`, `docker volume ls` y las dos fases de la prueba local de este README. Muestra el mismo identificador antes y después de recrear los contenedores.
+2. **Publicación de imágenes.** En Amazon ECR abre los cuatro repositorios de `microservicios-lab-ecr`. Muestra las etiquetas y los digests. Si quieres grabar un `docker push` real sin cambiar los servicios activos, usa los comandos de abajo para añadir una etiqueta de demostración a cada imagen existente.
+3. **Despliegue en Fargate.** En Amazon ECS abre el clúster `microservicios-lab-app` y muestra los cuatro servicios, el tipo Fargate y una tarea en ejecución por servicio. Abre las definiciones de tarea para ver las imágenes de ECR, los puertos, `DB_ENGINE=postgres`, `DB_NAME` y la referencia a Secrets Manager. Puedes mostrar el rol de ejecución y el grupo de seguridad. Mantén cerrada la vista que revela los valores de los secretos.
+4. **RDS y acceso por API.** En RDS muestra la instancia PostgreSQL privada. Ejecuta `./aws/endpoints.ps1 -Region $region` y `./aws/demo.ps1 -Region $region -Phase Create`. Luego ejecuta `./aws/rds-evidence.ps1 -Region $region` para mostrar los registros y la matriz de permisos. En esa matriz, cada usuario debe tener acceso únicamente a su propia base de la práctica.
+5. **Persistencia y CloudWatch.** Sigue la sección «Sustitución de tareas y logs». Muestra que cambiaron los cuatro ARN y que las tareas nuevas recuperan los mismos registros. La fase `Verify` borra únicamente los registros de esa prueba. Abre los logs de la API y, al final, muestra el repositorio público.
+
+### Grabar una publicación en ECR
+
+La etiqueta nueva conserva la versión que ya utilizan las tareas Fargate. La primera línea de autenticación envía la contraseña temporal directamente a Docker.
+
+~~~powershell
+$region = 'us-east-1'
+$reps = aws cloudformation describe-stacks --region $region --stack-name microservicios-lab-ecr --query 'Stacks[0].Outputs[].OutputValue' --output json | ConvertFrom-Json
+$registry = $reps[0].Split('/')[0]
+aws ecr get-login-password --region $region | docker login --username AWS --password-stdin $registry
+$demoTag = 'video-' + (Get-Date -Format 'yyyyMMddHHmmss')
+foreach ($repo in $reps) {
+    $repoName = $repo.Substring($registry.Length + 1)
+    $tag = aws ecr describe-images --region $region --repository-name $repoName --query 'reverse(sort_by(imageDetails[?imageTags!=null], &imagePushedAt))[0].imageTags[0]' --output text
+    if ($LASTEXITCODE -or $tag -eq 'None') { throw "No hay una imagen etiquetada en $repoName" }
+    docker pull "${repo}:${tag}"
+    if ($LASTEXITCODE) { throw "Falló la descarga de $repoName" }
+    docker tag "${repo}:${tag}" "${repo}:${demoTag}"
+    if ($LASTEXITCODE) { throw "Falló el etiquetado de $repoName" }
+    docker push "${repo}:${demoTag}"
+    if ($LASTEXITCODE) { throw "Falló la publicación de $repoName" }
+    aws ecr describe-images --region $region --repository-name $repoName --image-ids "imageTag=$demoTag" --query 'imageDetails[0].{Etiqueta:imageTags[0],Digest:imageDigest}'
+    if ($LASTEXITCODE) { throw "Falló la verificación de $repoName" }
+}
+~~~
 
 ## Limpieza después de grabar
 
