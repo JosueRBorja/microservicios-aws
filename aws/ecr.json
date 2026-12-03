@@ -1,0 +1,78 @@
+{
+  "Resources": {
+    "Users": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/users-api"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "Auth": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/auth-api"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "Orders": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/orders-api"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "Products": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/products-api"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    }
+  },
+  "Outputs": {
+    "UsersRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Users",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "AuthRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Auth",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "OrdersRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Orders",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "ProductsRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Products",
+          "RepositoryUri"
+        ]
+      }
+    }
+  }
+}

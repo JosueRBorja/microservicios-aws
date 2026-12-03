@@ -1,0 +1,1087 @@
+{
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "Subnets": {
+      "Type": "List<AWS::EC2::Subnet::Id>"
+    },
+    "ClientCidr": {
+      "Type": "String"
+    },
+    "DesiredCount": {
+      "Type": "Number",
+      "Default": 0,
+      "AllowedValues": [
+        0,
+        1
+      ]
+    },
+    "UsersImage": {
+      "Type": "String"
+    },
+    "AuthImage": {
+      "Type": "String"
+    },
+    "OrdersImage": {
+      "Type": "String"
+    },
+    "ProductsImage": {
+      "Type": "String"
+    }
+  },
+  "Resources": {
+    "Cluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Properties": {}
+    },
+    "ApiSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "HTTP demo endpoints",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "CidrIp": {
+              "Ref": "ClientCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8001,
+            "ToPort": 8001,
+            "CidrIp": {
+              "Ref": "ClientCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8002,
+            "ToPort": 8002,
+            "CidrIp": {
+              "Ref": "ClientCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8003,
+            "ToPort": 8003,
+            "CidrIp": {
+              "Ref": "ClientCidr"
+            }
+          }
+        ]
+      }
+    },
+    "DatabaseSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "PostgreSQL from ECS tasks",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5432,
+            "ToPort": 5432,
+            "SourceSecurityGroupId": {
+              "Ref": "ApiSecurityGroup"
+            }
+          }
+        ]
+      }
+    },
+    "DatabaseSubnets": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "RDS subnets across availability zones",
+        "SubnetIds": {
+          "Ref": "Subnets"
+        }
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "Properties": {
+        "Engine": "postgres",
+        "DBInstanceClass": "db.t4g.micro",
+        "AllocatedStorage": "20",
+        "StorageType": "gp3",
+        "StorageEncrypted": true,
+        "PubliclyAccessible": false,
+        "MasterUsername": "labadmin",
+        "ManageMasterUserPassword": true,
+        "BackupRetentionPeriod": 0,
+        "DBSubnetGroupName": {
+          "Ref": "DatabaseSubnets"
+        },
+        "VPCSecurityGroups": [
+          {
+            "Ref": "DatabaseSecurityGroup"
+          }
+        ]
+      },
+      "DeletionPolicy": "Delete",
+      "UpdateReplacePolicy": "Delete"
+    },
+    "UsersSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        }
+      }
+    },
+    "UsersExecution": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadContainerSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": [
+                    {
+                      "Ref": "UsersSecret"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "UsersLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "UsersTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "UsersExecution",
+            "Arn"
+          ]
+        },
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "users-api",
+            "Image": {
+              "Ref": "UsersImage"
+            },
+            "Essential": true,
+            "Environment": [
+              {
+                "Name": "DB_ENGINE",
+                "Value": "postgres"
+              },
+              {
+                "Name": "DB_HOST",
+                "Value": {
+                  "Fn::GetAtt": [
+                    "Database",
+                    "Endpoint.Address"
+                  ]
+                }
+              },
+              {
+                "Name": "DB_NAME",
+                "Value": "users_db"
+              },
+              {
+                "Name": "DB_USER",
+                "Value": "users_app"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "DB_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "UsersSecret"
+                }
+              }
+            ],
+            "PortMappings": [
+              {
+                "ContainerPort": 8000
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "UsersLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "ecs"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "UsersService": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "users-api",
+        "TaskDefinition": {
+          "Ref": "UsersTask"
+        },
+        "LaunchType": "FARGATE",
+        "DesiredCount": {
+          "Ref": "DesiredCount"
+        },
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "ApiSecurityGroup"
+              }
+            ],
+            "Subnets": {
+              "Ref": "Subnets"
+            }
+          }
+        }
+      }
+    },
+    "AuthSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        }
+      }
+    },
+    "AuthExecution": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadContainerSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": [
+                    {
+                      "Ref": "AuthSecret"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AuthLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "AuthTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "AuthExecution",
+            "Arn"
+          ]
+        },
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "auth-api",
+            "Image": {
+              "Ref": "AuthImage"
+            },
+            "Essential": true,
+            "Environment": [
+              {
+                "Name": "DB_ENGINE",
+                "Value": "postgres"
+              },
+              {
+                "Name": "DB_HOST",
+                "Value": {
+                  "Fn::GetAtt": [
+                    "Database",
+                    "Endpoint.Address"
+                  ]
+                }
+              },
+              {
+                "Name": "DB_NAME",
+                "Value": "auth_db"
+              },
+              {
+                "Name": "DB_USER",
+                "Value": "auth_app"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "DB_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "AuthSecret"
+                }
+              }
+            ],
+            "PortMappings": [
+              {
+                "ContainerPort": 8001
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "AuthLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "ecs"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "AuthService": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "auth-api",
+        "TaskDefinition": {
+          "Ref": "AuthTask"
+        },
+        "LaunchType": "FARGATE",
+        "DesiredCount": {
+          "Ref": "DesiredCount"
+        },
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "ApiSecurityGroup"
+              }
+            ],
+            "Subnets": {
+              "Ref": "Subnets"
+            }
+          }
+        }
+      }
+    },
+    "OrdersSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        }
+      }
+    },
+    "OrdersExecution": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadContainerSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": [
+                    {
+                      "Ref": "OrdersSecret"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "OrdersLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "OrdersTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "OrdersExecution",
+            "Arn"
+          ]
+        },
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "orders-api",
+            "Image": {
+              "Ref": "OrdersImage"
+            },
+            "Essential": true,
+            "Environment": [
+              {
+                "Name": "DB_ENGINE",
+                "Value": "postgres"
+              },
+              {
+                "Name": "DB_HOST",
+                "Value": {
+                  "Fn::GetAtt": [
+                    "Database",
+                    "Endpoint.Address"
+                  ]
+                }
+              },
+              {
+                "Name": "DB_NAME",
+                "Value": "orders_db"
+              },
+              {
+                "Name": "DB_USER",
+                "Value": "orders_app"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "DB_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "OrdersSecret"
+                }
+              }
+            ],
+            "PortMappings": [
+              {
+                "ContainerPort": 8002
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "OrdersLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "ecs"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "OrdersService": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "orders-api",
+        "TaskDefinition": {
+          "Ref": "OrdersTask"
+        },
+        "LaunchType": "FARGATE",
+        "DesiredCount": {
+          "Ref": "DesiredCount"
+        },
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "ApiSecurityGroup"
+              }
+            ],
+            "Subnets": {
+              "Ref": "Subnets"
+            }
+          }
+        }
+      }
+    },
+    "ProductsSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        }
+      }
+    },
+    "ProductsExecution": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadContainerSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": [
+                    {
+                      "Ref": "ProductsSecret"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ProductsLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "ProductsTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "ProductsExecution",
+            "Arn"
+          ]
+        },
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "products-api",
+            "Image": {
+              "Ref": "ProductsImage"
+            },
+            "Essential": true,
+            "Environment": [
+              {
+                "Name": "DB_ENGINE",
+                "Value": "postgres"
+              },
+              {
+                "Name": "DB_HOST",
+                "Value": {
+                  "Fn::GetAtt": [
+                    "Database",
+                    "Endpoint.Address"
+                  ]
+                }
+              },
+              {
+                "Name": "DB_NAME",
+                "Value": "products_db"
+              },
+              {
+                "Name": "DB_USER",
+                "Value": "products_app"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "DB_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "ProductsSecret"
+                }
+              }
+            ],
+            "PortMappings": [
+              {
+                "ContainerPort": 8003
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "ProductsLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "ecs"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ProductsService": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "products-api",
+        "TaskDefinition": {
+          "Ref": "ProductsTask"
+        },
+        "LaunchType": "FARGATE",
+        "DesiredCount": {
+          "Ref": "DesiredCount"
+        },
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "SecurityGroups": [
+              {
+                "Ref": "ApiSecurityGroup"
+              }
+            ],
+            "Subnets": {
+              "Ref": "Subnets"
+            }
+          }
+        }
+      }
+    },
+    "BootstrapExecution": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReadContainerSecrets",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "Database",
+                        "MasterUserSecret.SecretArn"
+                      ]
+                    },
+                    {
+                      "Ref": "UsersSecret"
+                    },
+                    {
+                      "Ref": "AuthSecret"
+                    },
+                    {
+                      "Ref": "OrdersSecret"
+                    },
+                    {
+                      "Ref": "ProductsSecret"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "BootstrapLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "Bootstrap": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "BootstrapExecution",
+            "Arn"
+          ]
+        },
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "bootstrap",
+            "Image": "public.ecr.aws/docker/library/postgres:17",
+            "EntryPoint": [
+              "/bin/sh",
+              "-c"
+            ],
+            "Command": [
+              "set -eu\npsql -v ON_ERROR_STOP=1 postgres <<'SQL'\n\\getenv users_pw USERS_PASSWORD\n\\getenv auth_pw AUTH_PASSWORD\n\\getenv orders_pw ORDERS_PASSWORD\n\\getenv products_pw PRODUCTS_PASSWORD\n\nSELECT 'CREATE ROLE users_app LOGIN'\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'users_app') \\gexec\nALTER ROLE users_app PASSWORD :'users_pw';\nGRANT users_app TO labadmin;\nSELECT 'CREATE DATABASE users_db OWNER users_app'\nWHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'users_db') \\gexec\nREVOKE ALL ON DATABASE users_db FROM PUBLIC;\nGRANT CONNECT ON DATABASE users_db TO users_app;\nREVOKE users_app FROM labadmin;\n\nSELECT 'CREATE ROLE auth_app LOGIN'\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'auth_app') \\gexec\nALTER ROLE auth_app PASSWORD :'auth_pw';\nGRANT auth_app TO labadmin;\nSELECT 'CREATE DATABASE auth_db OWNER auth_app'\nWHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'auth_db') \\gexec\nREVOKE ALL ON DATABASE auth_db FROM PUBLIC;\nGRANT CONNECT ON DATABASE auth_db TO auth_app;\nREVOKE auth_app FROM labadmin;\n\nSELECT 'CREATE ROLE orders_app LOGIN'\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'orders_app') \\gexec\nALTER ROLE orders_app PASSWORD :'orders_pw';\nGRANT orders_app TO labadmin;\nSELECT 'CREATE DATABASE orders_db OWNER orders_app'\nWHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'orders_db') \\gexec\nREVOKE ALL ON DATABASE orders_db FROM PUBLIC;\nGRANT CONNECT ON DATABASE orders_db TO orders_app;\nREVOKE orders_app FROM labadmin;\n\nSELECT 'CREATE ROLE products_app LOGIN'\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'products_app') \\gexec\nALTER ROLE products_app PASSWORD :'products_pw';\nGRANT products_app TO labadmin;\nSELECT 'CREATE DATABASE products_db OWNER products_app'\nWHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'products_db') \\gexec\nREVOKE ALL ON DATABASE products_db FROM PUBLIC;\nGRANT CONNECT ON DATABASE products_db TO products_app;\nREVOKE products_app FROM labadmin;\nSQL\n"
+            ],
+            "Environment": [
+              {
+                "Name": "PGHOST",
+                "Value": {
+                  "Fn::GetAtt": [
+                    "Database",
+                    "Endpoint.Address"
+                  ]
+                }
+              },
+              {
+                "Name": "PGUSER",
+                "Value": "labadmin"
+              },
+              {
+                "Name": "PGSSLMODE",
+                "Value": "require"
+              }
+            ],
+            "Secrets": [
+              {
+                "Name": "PGPASSWORD",
+                "ValueFrom": {
+                  "Fn::Join": [
+                    "",
+                    [
+                      {
+                        "Fn::GetAtt": [
+                          "Database",
+                          "MasterUserSecret.SecretArn"
+                        ]
+                      },
+                      ":password::"
+                    ]
+                  ]
+                }
+              },
+              {
+                "Name": "USERS_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "UsersSecret"
+                }
+              },
+              {
+                "Name": "AUTH_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "AuthSecret"
+                }
+              },
+              {
+                "Name": "ORDERS_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "OrdersSecret"
+                }
+              },
+              {
+                "Name": "PRODUCTS_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "ProductsSecret"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "BootstrapLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "ecs"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "Cluster": {
+      "Value": {
+        "Ref": "Cluster"
+      }
+    },
+    "SecurityGroup": {
+      "Value": {
+        "Ref": "ApiSecurityGroup"
+      }
+    },
+    "Bootstrap": {
+      "Value": {
+        "Ref": "Bootstrap"
+      }
+    },
+    "BootstrapLogGroup": {
+      "Value": {
+        "Ref": "BootstrapLogs"
+      }
+    },
+    "Database": {
+      "Value": {
+        "Ref": "Database"
+      }
+    },
+    "UsersLogGroup": {
+      "Value": {
+        "Ref": "UsersLogs"
+      }
+    },
+    "AuthLogGroup": {
+      "Value": {
+        "Ref": "AuthLogs"
+      }
+    },
+    "OrdersLogGroup": {
+      "Value": {
+        "Ref": "OrdersLogs"
+      }
+    },
+    "ProductsLogGroup": {
+      "Value": {
+        "Ref": "ProductsLogs"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+node_modules/
+target/
+__pycache__/
+.venv/
+.aws/
