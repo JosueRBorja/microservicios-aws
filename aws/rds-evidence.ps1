@@ -23,7 +23,7 @@ PGUSER=auth_app PGPASSWORD="$AUTH_PASSWORD" psql -v ON_ERROR_STOP=1 auth_db -c '
 PGUSER=orders_app PGPASSWORD="$ORDERS_PASSWORD" psql -v ON_ERROR_STOP=1 orders_db -c 'SELECT id, status FROM orders ORDER BY id DESC LIMIT 5'
 PGUSER=products_app PGPASSWORD="$PRODUCTS_PASSWORD" psql -v ON_ERROR_STOP=1 products_db -c 'SELECT id, stock FROM products ORDER BY id DESC LIMIT 5'
 '@
-$overrides = @{containerOverrides=@(@{name='bootstrap'; command=@($query)})} | ConvertTo-Json -Compress -Depth 5
+$overrides = @{containerOverrides=@(@{name='bootstrap'; command=@($query.Replace([string][char]13, ""))})} | ConvertTo-Json -Compress -Depth 5
 $file = New-TemporaryFile
 try {
     $overrides | Set-Content -Encoding utf8NoBOM $file.FullName
@@ -33,7 +33,7 @@ try {
     Invoke-Aws ecs wait tasks-stopped --cluster $values.Cluster --tasks $task
     $result = (Invoke-Aws ecs describe-tasks --cluster $values.Cluster --tasks $task --output json | ConvertFrom-Json).tasks[0]
     $taskId = ($task -split '/')[-1]
-    Invoke-Aws logs tail $values.BootstrapLogGroup --since 30m --log-stream-names "ecs/bootstrap/$taskId"
+    Invoke-Aws logs tail $values.BootstrapLogGroup --since 30m --format short --log-stream-names "ecs/bootstrap/$taskId"
     if ($result.containers[0].exitCode -ne 0) { throw "Falló la consulta: $($result.stoppedReason)" }
 } finally {
     Remove-Item -LiteralPath $file.FullName
